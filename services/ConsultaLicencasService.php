@@ -7,10 +7,10 @@ class ConsultaLicencasService
 {
     private PDO $pdo;
 
-    public function __construct()
-    {
-        $this->pdo = Database::conectar();
-    }
+    public function __construct(?PDO $pdo = null)
+{
+    $this->pdo = $pdo ?? Database::conectar();
+}
 
     /**
      * Lista todas as licenças com os dados
@@ -59,6 +59,51 @@ class ConsultaLicencasService
         ";
 
         $stmt = $this->pdo->query($sql);
+
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+    /**
+     * Lista exclusivamente as licenças de uma instalação.
+     * Inclui a assinatura digital para validação no cliente.
+     */
+    public function listarPorInstalacao(int $instalacaoId): array
+    {
+        if ($instalacaoId <= 0) {
+            throw new InvalidArgumentException(
+                'Identificação da instalação inválida.'
+            );
+        }
+
+        $sql = "
+            SELECT
+                l.id,
+                l.codigo_licenca,
+                l.tipo,
+                l.inicio,
+                l.validade,
+                l.estado,
+                l.activada_em,
+                l.criado_em,
+                l.licenca_assinada,
+
+                p.id AS plano_id,
+                p.nome AS plano_nome,
+                p.duracao_dias
+
+            FROM licencas l
+
+            INNER JOIN planos p
+                ON p.id = l.plano_id
+
+            WHERE l.instalacao_id = ?
+
+            ORDER BY
+                l.inicio ASC,
+                l.id ASC
+        ";
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute([$instalacaoId]);
 
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }

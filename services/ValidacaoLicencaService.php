@@ -146,7 +146,7 @@ class ValidacaoLicencaService
             ];
         }
 
-        if ($agora > $validade) {
+        if ($agora >= $validade) {
             return [
                 'valida' => false,
                 'motivo' => 'Licença expirada.'
