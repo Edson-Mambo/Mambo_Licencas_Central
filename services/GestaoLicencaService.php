@@ -1,5 +1,5 @@
-
 <?php
+declare(strict_types=1);
 
 require_once __DIR__ . '/../config/database.php';
 
@@ -47,9 +47,13 @@ class GestaoLicencaService
         try {
 
             $sql = "
-                SELECT id, instalacao_id, estado
-                FROM licencas
-                WHERE id = ?
+                SELECT
+                    l.id,
+                    l.instalacao_id,
+                    l.estado,
+                    l.tipo
+                FROM licencas l
+                WHERE l.id = ?
                 FOR UPDATE
             ";
 
@@ -65,6 +69,7 @@ class GestaoLicencaService
             }
 
             $estadoAnterior = $licenca['estado'];
+            $tipoLicenca = $licenca['tipo'];
 
             if ($estadoAnterior === $novoEstado) {
                 throw new RuntimeException(
@@ -82,6 +87,29 @@ class GestaoLicencaService
                 throw new RuntimeException(
                     'Uma licença cancelada não pode ser reactivada.'
                 );
+            }
+
+            /*
+             * ACTIVACAO COMERCIAL EXIGE PAGAMENTO CONFIRMADO.
+             */
+            if ($novoEstado === 'activa' && $tipoLicenca !== 'teste') {
+
+                $pagamento = $this->pdo->prepare("
+                    SELECT id
+                    FROM pagamentos
+                    WHERE licenca_id = ?
+                      AND estado = 'confirmado'
+                    LIMIT 1
+                    FOR UPDATE
+                ");
+
+                $pagamento->execute([$licencaId]);
+
+                if (!$pagamento->fetch(PDO::FETCH_ASSOC)) {
+                    throw new RuntimeException(
+                        'Activação bloqueada: esta licença comercial ainda não possui pagamento confirmado.'
+                    );
+                }
             }
 
             $actualizar = $this->pdo->prepare("
