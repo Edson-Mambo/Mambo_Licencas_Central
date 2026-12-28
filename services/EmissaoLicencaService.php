@@ -310,7 +310,10 @@ class EmissaoLicencaService
     'tipo' => $tipo,
     'estado' => $estado,
     'duracao_dias' => $duracao,
-            ];
+    'inicio' => $inicio->format('Y-m-d\TH:i:s\Z'),
+    'validade' => $validade->format('Y-m-d\TH:i:s\Z'),
+    'issued_at' => $agora->format('Y-m-d\TH:i:s\Z')
+];
 
             /*
              * 12. Assinar digitalmente.
