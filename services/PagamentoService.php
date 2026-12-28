@@ -352,17 +352,18 @@ class PagamentoService
              * 8. Preparar nova assinatura RSA.
              */
             $dadosAssinatura = [
-                'schema_version' => 1,
-                'licenca_id' => (int) $dados['licenca_id'],
-                'codigo_licenca' => $dados['codigo_licenca'],
-                'codigo_instalacao' => $dados['codigo_instalacao'],
-                'plano' => $dados['plano_nome'],
-                'tipo' => $dados['tipo'],
-                'duracao_dias' => $duracao,
-                'inicio' => $inicio->format('Y-m-d\TH:i:s\Z'),
-                'validade' => $validade->format('Y-m-d\TH:i:s\Z'),
-                'issued_at' => $agora->format('Y-m-d\TH:i:s\Z')
-            ];
+    'schema_version' => 2,
+    'licenca_id' => (int) $dados['licenca_id'],
+    'codigo_licenca' => $dados['codigo_licenca'],
+    'codigo_instalacao' => $dados['codigo_instalacao'],
+    'plano' => $dados['plano_nome'],
+    'tipo' => $dados['tipo'],
+    'estado' => 'activa',
+    'duracao_dias' => $duracao,
+    'inicio' => $inicio->format('Y-m-d\TH:i:s\Z'),
+    'validade' => $validade->format('Y-m-d\TH:i:s\Z'),
+    'issued_at' => $agora->format('Y-m-d\TH:i:s\Z')
+];
 
             $licencaAssinada = $this->assinaturaService->assinar(
                 $dadosAssinatura
