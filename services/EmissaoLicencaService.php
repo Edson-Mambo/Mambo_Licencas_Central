@@ -1,3 +1,4 @@
+
 <?php
 
 require_once __DIR__ . '/../config/database.php';
@@ -100,6 +101,9 @@ class EmissaoLicencaService
 
             /*
              * 3. Impedir utilização repetida do teste gratuito.
+             *
+             * Consultar também o histórico, porque a licença
+             * pode ter sido apagada da tabela licencas.
              */
             if ($tipo === 'teste') {
 
@@ -114,7 +118,35 @@ class EmissaoLicencaService
 
                 $stmt->execute([$instalacaoId]);
 
-                if ($stmt->fetch(PDO::FETCH_ASSOC)) {
+                $licencaTesteExistente = $stmt->fetch(
+                    PDO::FETCH_ASSOC
+                );
+
+                $stmt = $this->pdo->prepare("
+                    SELECT id
+                    FROM logs_licenciamento
+                    WHERE instalacao_id = ?
+                      AND (
+                          evento = 'TESTE_GRATUITO_EMITIDO'
+                          OR (
+                              evento = 'LICENCA_EMITIDA'
+                              AND descricao = ?
+                          )
+                      )
+                    LIMIT 1
+                    FOR UPDATE
+                ");
+
+                $stmt->execute([
+                    $instalacaoId,
+                    'Teste gratuito emitido e activado automaticamente.'
+                ]);
+
+                $historicoTeste = $stmt->fetch(
+                    PDO::FETCH_ASSOC
+                );
+
+                if ($licencaTesteExistente || $historicoTeste) {
                     throw new RuntimeException(
                         'Esta instalação já utilizou o teste gratuito.'
                     );
@@ -132,53 +164,25 @@ class EmissaoLicencaService
             $agoraSQL = $agora->format('Y-m-d H:i:s');
 
             /*
-             * 5. Consultar licenças com cobertura válida.
+             * 5. Consultar licenças existentes.
              *
-             * As licenças comerciais pendentes NÃO prolongam
-             * a cobertura antes da confirmação do pagamento.
-             *
-             * Excepção: os registos pendentes antigos continuam
-             * a ser considerados para preservar os agendamentos
-             * já existentes.
+             * Apenas licenças activas e válidas contam
+             * como cobertura.
+             * Licenças pendentes não reservam dias.
              */
             $stmt = $this->pdo->prepare("
                 SELECT
-                    l.id,
-                    l.inicio,
-                    l.validade,
-                    l.estado,
-                    l.tipo,
-                    CASE
-                        WHEN l.estado = 'pendente'
-                             AND l.tipo <> 'teste'
-                             AND EXISTS (
-                                 SELECT 1
-                                 FROM pagamentos pg
-                                 WHERE pg.licenca_id = l.id
-                                   AND pg.estado = 'confirmado'
-                             )
-                        THEN 1
-
-                        WHEN l.estado = 'pendente'
-                             AND l.tipo <> 'teste'
-                             AND l.criado_em < '2026-12-26 14:00:00'
-                        THEN 1
-
-                        WHEN l.estado = 'activa'
-                        THEN 1
-
-                        WHEN l.estado = 'pendente'
-                             AND l.tipo = 'teste'
-                        THEN 1
-
-                        ELSE 0
-                    END AS conta_cobertura
-                FROM licencas l
-                WHERE l.instalacao_id = ?
-                  AND l.estado IN ('activa', 'pendente', 'suspensa')
-                  AND l.validade > ?
-                  AND l.inicio < l.validade
-                ORDER BY l.validade DESC
+                    id,
+                    inicio,
+                    validade,
+                    estado,
+                    tipo
+                FROM licencas
+                WHERE instalacao_id = ?
+                  AND estado IN ('activa', 'suspensa')
+                  AND validade > ?
+                  AND inicio < validade
+                ORDER BY validade DESC
                 FOR UPDATE
             ");
 
@@ -187,10 +191,12 @@ class EmissaoLicencaService
                 $agoraSQL
             ]);
 
-            $licencasExistentes = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            $licencasExistentes = $stmt->fetchAll(
+                PDO::FETCH_ASSOC
+            );
 
             /*
-             * 6. Bloquear nova emissão se houver suspensão.
+             * 6. Bloquear emissão se houver suspensão.
              */
             foreach ($licencasExistentes as $licencaExistente) {
 
@@ -204,12 +210,15 @@ class EmissaoLicencaService
 
             /*
              * 7. Calcular início.
+             *
+             * Utilizar apenas licenças activas válidas.
+             * Não utilizar a coluna inexistente conta_cobertura.
              */
             $inicio = $agora;
 
             foreach ($licencasExistentes as $licencaExistente) {
 
-                if ((int) $licencaExistente['conta_cobertura'] !== 1) {
+                if ($licencaExistente['estado'] !== 'activa') {
                     continue;
                 }
 
@@ -224,10 +233,10 @@ class EmissaoLicencaService
             }
 
             /*
-             * 8. Licença comercial aguarda pagamento.
+             * 8. Criar licença.
              *
-             * A data provisória não começa a consumir dias:
-             * será recalculada no momento da confirmação.
+             * Teste: activação imediata.
+             * Comercial: aguarda confirmação do pagamento.
              */
             if ($tipo === 'teste') {
 
@@ -254,7 +263,7 @@ class EmissaoLicencaService
             $validadeSQL = $validade->format('Y-m-d H:i:s');
 
             /*
-             * 9. Código único.
+             * 9. Gerar código único.
              */
             $codigoLicenca = 'M95-' .
                 strtoupper(bin2hex(random_bytes(12)));
@@ -293,16 +302,14 @@ class EmissaoLicencaService
              * 11. Preparar dados da assinatura RSA.
              */
             $dados = [
-                'schema_version' => 1,
-                'licenca_id' => $licencaId,
-                'codigo_licenca' => $codigoLicenca,
-                'codigo_instalacao' => $codigoInstalacao,
-                'plano' => $plano['nome'],
-                'tipo' => $tipo,
-                'duracao_dias' => $duracao,
-                'inicio' => $inicio->format('Y-m-d\TH:i:s\Z'),
-                'validade' => $validade->format('Y-m-d\TH:i:s\Z'),
-                'issued_at' => $agora->format('Y-m-d\TH:i:s\Z')
+    'schema_version' => 2,
+    'licenca_id' => $licencaId,
+    'codigo_licenca' => $codigoLicenca,
+    'codigo_instalacao' => $codigoInstalacao,
+    'plano' => $plano['nome'],
+    'tipo' => $tipo,
+    'estado' => $estado,
+    'duracao_dias' => $duracao,
             ];
 
             /*
@@ -334,8 +341,16 @@ class EmissaoLicencaService
             ]);
 
             /*
-             * 14. Auditoria.
+             * 14. Registar auditoria.
              */
+            $evento = $tipo === 'teste'
+                ? 'TESTE_GRATUITO_EMITIDO'
+                : 'LICENCA_EMITIDA';
+
+            $descricao = $tipo === 'teste'
+                ? 'Teste gratuito emitido e activado automaticamente.'
+                : 'Licença comercial emitida. Aguarda confirmação do pagamento.';
+
             $stmt = $this->pdo->prepare("
                 INSERT INTO logs_licenciamento
                 (
@@ -351,10 +366,8 @@ class EmissaoLicencaService
             $stmt->execute([
                 $instalacaoId,
                 $licencaId,
-                'LICENCA_EMITIDA',
-                $tipo === 'teste'
-                    ? 'Teste gratuito emitido e activado automaticamente.'
-                    : 'Licença comercial emitida. Aguarda confirmação do pagamento.',
+                $evento,
+                $descricao,
                 null
             ]);
 

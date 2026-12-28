@@ -2,18 +2,21 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/AssinaturaService.php';
 
 class GestaoLicencaService
 {
     private PDO $pdo;
+    private AssinaturaService $assinaturaService;
 
     public function __construct()
     {
         $this->pdo = Database::conectar();
+        $this->assinaturaService = new AssinaturaService();
     }
 
     /**
-     * Altera o estado de uma licença e regista a operação.
+     * Altera o estado e gera uma nova assinatura RSA.
      */
     public function alterarEstado(
         int $licencaId,
@@ -42,17 +45,30 @@ class GestaoLicencaService
             );
         }
 
-        $this->pdo->beginTransaction();
-
         try {
+            $this->pdo->beginTransaction();
 
+            /*
+             * 1. Consultar licença, instalação e plano.
+             */
             $sql = "
                 SELECT
                     l.id,
                     l.instalacao_id,
+                    l.plano_id,
+                    l.codigo_licenca,
+                    l.tipo,
+                    l.inicio,
+                    l.validade,
                     l.estado,
-                    l.tipo
+                    i.codigo_instalacao,
+                    p.nome AS plano_nome,
+                    p.duracao_dias
                 FROM licencas l
+                INNER JOIN instalacoes i
+                    ON i.id = l.instalacao_id
+                INNER JOIN planos p
+                    ON p.id = l.plano_id
                 WHERE l.id = ?
                 FOR UPDATE
             ";
@@ -90,10 +106,12 @@ class GestaoLicencaService
             }
 
             /*
-             * ACTIVACAO COMERCIAL EXIGE PAGAMENTO CONFIRMADO.
+             * 2. Activação comercial exige pagamento confirmado.
              */
-            if ($novoEstado === 'activa' && $tipoLicenca !== 'teste') {
-
+            if (
+                $novoEstado === 'activa' &&
+                $tipoLicenca !== 'teste'
+            ) {
                 $pagamento = $this->pdo->prepare("
                     SELECT id
                     FROM pagamentos
@@ -112,21 +130,84 @@ class GestaoLicencaService
                 }
             }
 
+            /*
+             * 3. Preparar datas UTC.
+             */
+            $fusoUTC = new DateTimeZone('UTC');
+
+            $inicio = new DateTimeImmutable(
+                $licenca['inicio'],
+                $fusoUTC
+            );
+
+            $validade = new DateTimeImmutable(
+                $licenca['validade'],
+                $fusoUTC
+            );
+
+            if ($inicio >= $validade) {
+                throw new RuntimeException(
+                    'As datas da licença são inválidas.'
+                );
+            }
+
+            $agora = new DateTimeImmutable('now', $fusoUTC);
+
+            /*
+             * 4. Construir novo conteúdo assinado.
+             */
+            $dados = [
+                'schema_version' => 2,
+                'licenca_id' => (int) $licenca['id'],
+                'codigo_licenca' => $licenca['codigo_licenca'],
+                'codigo_instalacao' => $licenca['codigo_instalacao'],
+                'plano' => $licenca['plano_nome'],
+                'tipo' => $tipoLicenca,
+                'estado' => $novoEstado,
+                'duracao_dias' => (int) $licenca['duracao_dias'],
+                'inicio' => $inicio->format('Y-m-d\TH:i:s\Z'),
+                'validade' => $validade->format('Y-m-d\TH:i:s\Z'),
+                'issued_at' => $agora->format('Y-m-d\TH:i:s\Z')
+            ];
+
+            /*
+             * 5. Gerar nova assinatura RSA-SHA256.
+             */
+            $licencaAssinada = $this->assinaturaService->assinar(
+                $dados
+            );
+
+            $jsonAssinado = json_encode(
+                $licencaAssinada,
+                JSON_UNESCAPED_UNICODE |
+                JSON_UNESCAPED_SLASHES |
+                JSON_THROW_ON_ERROR
+            );
+
+            /*
+             * 6. Actualizar estado e assinatura juntos.
+             */
             $actualizar = $this->pdo->prepare("
                 UPDATE licencas
-                SET estado = ?
+                SET
+                    estado = ?,
+                    licenca_assinada = ?
                 WHERE id = ?
             ");
 
             $actualizar->execute([
                 $novoEstado,
+                $jsonAssinado,
                 $licencaId
             ]);
 
+            /*
+             * 7. Registar auditoria.
+             */
             $evento = 'LICENCA_' . strtoupper($novoEstado);
 
             $detalhes = sprintf(
-                'Estado alterado de %s para %s.',
+                'Estado alterado de %s para %s. Nova assinatura RSA gerada (schema_version 2).',
                 $estadoAnterior,
                 $novoEstado
             );
@@ -155,6 +236,9 @@ class GestaoLicencaService
                 $enderecoIp
             ]);
 
+            /*
+             * 8. Confirmar transacção.
+             */
             $this->pdo->commit();
 
             return [
@@ -162,7 +246,9 @@ class GestaoLicencaService
                 'licenca_id' => $licencaId,
                 'estado_anterior' => $estadoAnterior,
                 'estado_actual' => $novoEstado,
-                'mensagem' => 'Estado da licença actualizado com sucesso.'
+                'schema_version' => 2,
+                'licenca_assinada' => $licencaAssinada,
+                'mensagem' => 'Estado e assinatura da licença actualizados com sucesso.'
             ];
 
         } catch (Throwable $e) {
