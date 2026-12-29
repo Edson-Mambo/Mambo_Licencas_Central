@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../services/GestaoComandosDispositivosService.php';
 
 exigirAdmin();
 
@@ -25,6 +26,75 @@ function eDispositivosCentral($valor): string
 
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 header('Pragma: no-cache');
+
+
+/**
+ * Processamento das accoes remotas dos dispositivos.
+ */
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+
+    $tipoFlash = 'erro';
+    $mensagemFlash = '';
+
+    try {
+        if (!validarTokenCSRF($_POST['csrf_token'] ?? null)) {
+            throw new RuntimeException(
+                'Pedido recusado: token de seguranca invalido. Actualize a pagina.'
+            );
+        }
+
+        $instalacaoId = filter_var(
+            $_POST['instalacao_id'] ?? null,
+            FILTER_VALIDATE_INT
+        );
+
+        if ($instalacaoId === false || $instalacaoId === null) {
+            throw new InvalidArgumentException('Instalacao invalida.');
+        }
+
+        $servicoComandos = new GestaoComandosDispositivosService($pdo);
+
+        $resultadoComando = $servicoComandos->criarComando(
+            (int) $instalacaoId,
+            (string) ($_POST['dispositivo_uuid'] ?? ''),
+            (string) ($_POST['acao'] ?? ''),
+            (int) $_SESSION['admin_id'],
+            (string) $_SESSION['admin_nome'],
+            (string) $_SESSION['admin_email'],
+            (string) ($_SERVER['REMOTE_ADDR'] ?? '')
+        );
+
+        $tipoFlash = 'sucesso';
+        $mensagemFlash =
+            'Comando criado. Aguarda sincronizacao do Back Office. Referencia: ' .
+            $resultadoComando['uuid'];
+
+    } catch (Throwable $e) {
+
+        error_log('[MAMBO CENTRAL] Erro ao criar comando POS: ' . $e->getMessage());
+
+        $mensagemFlash = $e instanceof PDOException
+            ? 'Erro na base de dados ao registar o comando.'
+            : $e->getMessage();
+    }
+
+    $_SESSION['flash_dispositivos_pos'] = [
+        'tipo' => $tipoFlash,
+        'mensagem' => $mensagemFlash
+    ];
+
+    $destino = 'dispositivos_pos.php';
+
+    if (!empty($_GET)) {
+        $destino .= '?' . http_build_query($_GET);
+    }
+
+    header('Location: ' . $destino);
+    exit;
+}
+
+$flashDispositivos = $_SESSION['flash_dispositivos_pos'] ?? null;
+unset($_SESSION['flash_dispositivos_pos']);
 
 $pesquisa = trim($_GET['pesquisa'] ?? '');
 $estadoFiltro = trim($_GET['estado'] ?? '');
@@ -286,6 +356,54 @@ button {
     font-weight: bold;
 }
 
+.flash {
+    padding: 14px 18px;
+    border-radius: 7px;
+    margin: 18px 0;
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.flash.sucesso {
+    background: #dcfce7;
+    color: #166534;
+    border: 1px solid #bbf7d0;
+}
+
+.flash.erro {
+    background: #fee2e2;
+    color: #991b1b;
+    border: 1px solid #fecaca;
+}
+
+.acoes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 190px;
+}
+
+.acoes form {
+    display: inline-block;
+    margin: 0;
+}
+
+button.btn-acao {
+    padding: 8px 10px;
+    font-size: 11px;
+    border-radius: 5px;
+}
+
+button.btn-bloquear { background: #b45309; }
+button.btn-desbloquear { background: #15803d; }
+button.btn-revogar { background: #b91c1c; }
+
+.estado-final {
+    color: #991b1b;
+    font-weight: bold;
+    font-size: 12px;
+}
 .btn-clear {
     display: inline-block;
     padding: 11px;
@@ -463,6 +581,12 @@ th {
 
         <h2>Dispositivos registados na Central</h2>
 
+        <?php if (is_array($flashDispositivos)): ?>
+            <div class="flash <?= eDispositivosCentral($flashDispositivos['tipo'] ?? 'erro') ?>">
+                <?= eDispositivosCentral($flashDispositivos['mensagem'] ?? '') ?>
+            </div>
+        <?php endif; ?>
+
         <form method="GET" action="dispositivos_pos.php" class="search-form">
 
             <input
@@ -523,6 +647,7 @@ th {
                         <th>Estado POS</th>
                         <th>Ultima conexao</th>
                         <th>Ultima sincronizacao</th>
+                        <th>Accoes remotas</th>
                     </tr>
                 </thead>
 
@@ -598,6 +723,45 @@ th {
                                 ) ?>
                             </td>
 
+                            <td>
+                                <div class="acoes">
+
+                                    <?php if ($d['estado'] === 'activo'): ?>
+                                        <form method="POST" action="dispositivos_pos.php"
+                                              onsubmit="return confirm('Confirma o bloqueio deste POS?');">
+                                            <input type="hidden" name="csrf_token" value="<?= eDispositivosCentral(gerarTokenCSRF()) ?>">
+                                            <input type="hidden" name="instalacao_id" value="<?= (int) $d['instalacao_id'] ?>">
+                                            <input type="hidden" name="dispositivo_uuid" value="<?= eDispositivosCentral($d['uuid']) ?>">
+                                            <input type="hidden" name="acao" value="bloquear">
+                                            <button type="submit" class="btn-acao btn-bloquear">Bloquear</button>
+                                        </form>
+                                    <?php elseif ($d['estado'] === 'bloqueado'): ?>
+                                        <form method="POST" action="dispositivos_pos.php"
+                                              onsubmit="return confirm('Confirma o desbloqueio deste POS?');">
+                                            <input type="hidden" name="csrf_token" value="<?= eDispositivosCentral(gerarTokenCSRF()) ?>">
+                                            <input type="hidden" name="instalacao_id" value="<?= (int) $d['instalacao_id'] ?>">
+                                            <input type="hidden" name="dispositivo_uuid" value="<?= eDispositivosCentral($d['uuid']) ?>">
+                                            <input type="hidden" name="acao" value="desbloquear">
+                                            <button type="submit" class="btn-acao btn-desbloquear">Desbloquear</button>
+                                        </form>
+                                    <?php endif; ?>
+
+                                    <?php if ($d['estado'] !== 'revogado'): ?>
+                                        <form method="POST" action="dispositivos_pos.php"
+                                              onsubmit="return confirm('ATENCAO: confirma a REVOGACAO deste POS?');">
+                                            <input type="hidden" name="csrf_token" value="<?= eDispositivosCentral(gerarTokenCSRF()) ?>">
+                                            <input type="hidden" name="instalacao_id" value="<?= (int) $d['instalacao_id'] ?>">
+                                            <input type="hidden" name="dispositivo_uuid" value="<?= eDispositivosCentral($d['uuid']) ?>">
+                                            <input type="hidden" name="acao" value="revogar">
+                                            <button type="submit" class="btn-acao btn-revogar">Revogar</button>
+                                        </form>
+                                    <?php else: ?>
+                                        <span class="estado-final">Ja revogado</span>
+                                    <?php endif; ?>
+
+                                </div>
+                            </td>
+
                         </tr>
 
                     <?php endforeach; ?>
@@ -605,7 +769,7 @@ th {
                 <?php else: ?>
 
                     <tr>
-                        <td colspan="9" class="empty">
+                        <td colspan="10" class="empty">
                             Nenhum dispositivo encontrado.
                         </td>
                     </tr>

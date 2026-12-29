@@ -26,6 +26,223 @@ class GestaoComandosDispositivosService
      * Cada reserva tem validade de cinco minutos.
      * Reservas expiradas podem ser recuperadas.
      */
+    /**
+     * Cria um comando remoto para um dispositivo POS.
+     * O estado do dispositivo so muda depois da confirmacao do Back Office.
+     */
+    public function criarComando(
+        int $instalacaoId,
+        string $dispositivoUuid,
+        string $acao,
+        int $adminId,
+        string $adminNome,
+        string $adminEmail,
+        string $enderecoIp
+    ): array {
+
+        $dispositivoUuid = strtolower(trim($dispositivoUuid));
+        $acao = strtolower(trim($acao));
+
+        $acoesPermitidas = ['bloquear', 'desbloquear', 'revogar'];
+
+        if ($instalacaoId <= 0 || $adminId <= 0) {
+            throw new InvalidArgumentException(
+                'Identificador da instalacao ou administrador invalido.'
+            );
+        }
+
+        if (!in_array($acao, $acoesPermitidas, true)) {
+            throw new InvalidArgumentException('Accao nao permitida.');
+        }
+
+        if (!preg_match(
+            '/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/',
+            $dispositivoUuid
+        )) {
+            throw new InvalidArgumentException('UUID do dispositivo invalido.');
+        }
+
+        $adminNome = trim($adminNome);
+        $adminEmail = trim($adminEmail);
+        $enderecoIp = trim($enderecoIp);
+
+        if ($adminNome === '' || $adminEmail === '') {
+            throw new InvalidArgumentException(
+                'Dados do administrador autenticado incompletos.'
+            );
+        }
+
+        if ($this->pdo->inTransaction()) {
+            throw new RuntimeException(
+                'Nao e possivel criar o comando dentro de outra transaccao.'
+            );
+        }
+
+        $this->pdo->beginTransaction();
+
+        try {
+            // Bloquear a linha do dispositivo para evitar pedidos concorrentes.
+            $stmt = $this->pdo->prepare("
+                SELECT id, uuid, nome_dispositivo, estado
+                FROM dispositivos_pos_central
+                WHERE instalacao_id = :instalacao_id
+                  AND uuid = :uuid
+                LIMIT 1
+                FOR UPDATE
+            ");
+
+            $stmt->execute([
+                ':instalacao_id' => $instalacaoId,
+                ':uuid' => $dispositivoUuid
+            ]);
+
+            $dispositivo = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$dispositivo) {
+                throw new RuntimeException(
+                    'Dispositivo nao encontrado nesta instalacao.'
+                );
+            }
+
+            $estadoActual = (string) $dispositivo['estado'];
+
+            $estadoEsperado = [
+                'bloquear' => 'activo',
+                'desbloquear' => 'bloqueado'
+            ];
+
+            if (isset($estadoEsperado[$acao])) {
+                if ($estadoActual !== $estadoEsperado[$acao]) {
+                    throw new RuntimeException(
+                        'Accao indisponivel. Estado actual do dispositivo: ' .
+                        $estadoActual . '.'
+                    );
+                }
+            } elseif ($estadoActual === 'revogado') {
+                throw new RuntimeException(
+                    'Este dispositivo ja se encontra revogado.'
+                );
+            }
+
+            // Nao permitir varios comandos activos para o mesmo dispositivo.
+            $duplicado = $this->pdo->prepare("
+                SELECT uuid
+                FROM comandos_dispositivos_pos
+                WHERE instalacao_id = :instalacao_id
+                  AND dispositivo_uuid = :dispositivo_uuid
+                  AND estado IN ('pendente', 'processando')
+                LIMIT 1
+                FOR UPDATE
+            ");
+
+            $duplicado->execute([
+                ':instalacao_id' => $instalacaoId,
+                ':dispositivo_uuid' => $dispositivoUuid
+            ]);
+
+            if ($duplicado->fetch(PDO::FETCH_ASSOC)) {
+                throw new RuntimeException(
+                    'Ja existe um comando pendente ou em processamento para este dispositivo.'
+                );
+            }
+
+            // Gerar UUID v4.
+            $bytes = random_bytes(16);
+            $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40);
+            $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
+
+            $hex = bin2hex($bytes);
+
+            $comandoUuid =
+                substr($hex, 0, 8) . '-' .
+                substr($hex, 8, 4) . '-' .
+                substr($hex, 12, 4) . '-' .
+                substr($hex, 16, 4) . '-' .
+                substr($hex, 20, 12);
+
+            $inserir = $this->pdo->prepare("
+                INSERT INTO comandos_dispositivos_pos
+                (
+                    uuid,
+                    instalacao_id,
+                    dispositivo_uuid,
+                    acao,
+                    estado,
+                    solicitado_por_id,
+                    solicitado_por_nome,
+                    solicitado_por_email,
+                    endereco_ip,
+                    tentativas,
+                    criado_em,
+                    disponivel_em,
+                    actualizado_em
+                )
+                VALUES
+                (
+                    :uuid,
+                    :instalacao_id,
+                    :dispositivo_uuid,
+                    :acao,
+                    'pendente',
+                    :admin_id,
+                    :admin_nome,
+                    :admin_email,
+                    :endereco_ip,
+                    0,
+                    UTC_TIMESTAMP(),
+                    UTC_TIMESTAMP(),
+                    UTC_TIMESTAMP()
+                )
+            ");
+
+            $inserir->execute([
+                ':uuid' => $comandoUuid,
+                ':instalacao_id' => $instalacaoId,
+                ':dispositivo_uuid' => $dispositivoUuid,
+                ':acao' => $acao,
+                ':admin_id' => $adminId,
+                ':admin_nome' => $adminNome,
+                ':admin_email' => $adminEmail,
+                ':endereco_ip' => $enderecoIp
+            ]);
+
+            $comando = [
+                'uuid' => $comandoUuid,
+                'dispositivo_uuid' => $dispositivoUuid,
+                'acao' => $acao
+            ];
+
+            $this->registarHistorico(
+                $instalacaoId,
+                'COMANDO_DISPOSITIVO_SOLICITADO',
+                $comando,
+                'Comando solicitado por ' . $adminNome .
+                ' (' . $adminEmail . '). Estado actual: ' .
+                $estadoActual . '.'
+            );
+
+            $id = (int) $this->pdo->lastInsertId();
+
+            $this->pdo->commit();
+
+            return [
+                'sucesso' => true,
+                'id' => $id,
+                'uuid' => $comandoUuid,
+                'dispositivo_uuid' => $dispositivoUuid,
+                'acao' => $acao,
+                'estado' => 'pendente',
+                'mensagem' => 'Comando criado e aguardando sincronizacao.'
+            ];
+
+        } catch (Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+
+            throw $e;
+        }
+    }
     public function obterPendentes(int $instalacaoId): array
     {
         if ($instalacaoId <= 0) {
