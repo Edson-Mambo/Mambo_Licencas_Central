@@ -501,6 +501,7 @@ function h($valor): string
         <a href="empresas.php">▣ Empresas</a>
 
         <a href="instalacoes.php">▤ Instalações</a>
+        <a href="dispositivos_pos.php">▣ Dispositivos POS</a>
 
         <a href="licencas.php">♧ Licenças</a>
 
@@ -512,7 +513,6 @@ function h($valor): string
 
         <a href="historico.php">◷ Histórico</a>
 
-        <a href="administradores.php">♙ Administradores</a>
 
         <div class="logout">
             <a href="logout.php">↪ Terminar sessão</a>

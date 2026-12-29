@@ -252,6 +252,53 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redireccionarInstalacoes();
         }
 
+        /**
+         * GUARDAR ENDERECO TAILSCALE DO BACK OFFICE
+         */
+        if ($acao === 'guardar_ip_tailscale') {
+
+            $instalacaoId = filter_var(
+                $_POST['instalacao_id'] ?? null,
+                FILTER_VALIDATE_INT
+            );
+
+            $ipTailscale = trim($_POST['ip_tailscale'] ?? '');
+
+            if (!$instalacaoId || $instalacaoId <= 0) {
+                throw new RuntimeException('Identificador da instalacao invalido.');
+            }
+
+            if ($ipTailscale !== '') {
+                if (filter_var($ipTailscale, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+                    throw new RuntimeException('Indique um endereco IPv4 Tailscale valido.');
+                }
+
+                $partesIp = array_map('intval', explode('.', $ipTailscale));
+
+                if ((int) $partesIp[0] !== 100 || $partesIp[1] < 64 || $partesIp[1] > 127) {
+                    throw new RuntimeException('O endereco deve pertencer a rede privada Tailscale (100.64.0.0/10).');
+                }
+            }
+
+            $stmt = $pdo->prepare(
+                "UPDATE instalacoes SET ip_tailscale = ? WHERE id = ?"
+            );
+            $stmt->execute([$ipTailscale !== '' ? $ipTailscale : null, $instalacaoId]);
+
+            if ($stmt->rowCount() === 0) {
+                $verificar = $pdo->prepare("SELECT id FROM instalacoes WHERE id = ?");
+                $verificar->execute([$instalacaoId]);
+
+                if (!$verificar->fetch()) {
+                    throw new RuntimeException('Instalacao nao encontrada.');
+                }
+            }
+
+            $_SESSION['instalacoes_mensagem'] = 'Endereco Tailscale actualizado com sucesso.';
+            $_SESSION['instalacoes_tipo'] = 'success';
+
+            redireccionarInstalacoes();
+        }
         throw new RuntimeException('Operacao nao reconhecida.');
 
     } catch (RuntimeException $e) {
@@ -330,6 +377,7 @@ $sql = "
         i.empresa_id,
         i.codigo_instalacao,
         i.nome_computador,
+        i.ip_tailscale,
         i.sistema_operativo,
         i.versao_sistema,
         i.ultima_conexao,
@@ -914,6 +962,7 @@ th {
                         <th>Empresa</th>
                         <th>Codigo da instalacao</th>
                         <th>Computador</th>
+                        <th>Acesso remoto</th>
                         <th>Sistema</th>
                         <th>Versao</th>
                         <th>Estado</th>
@@ -947,6 +996,44 @@ th {
 
                             <td>
                                 <?= eInstalacoes($instalacao['nome_computador'] ?: '-') ?>
+                            </td>
+
+                            <td>
+                                <?php
+                                $ipRemoto = (string) ($instalacao['ip_tailscale'] ?? '');
+                                $ipRemotoValido = filter_var($ipRemoto, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+
+                                if ($ipRemotoValido) {
+                                    $partesRemoto = array_map('intval', explode('.', $ipRemoto));
+                                    $ipRemotoValido = (
+                                        (int) $partesRemoto[0] === 100 &&
+                                        $partesRemoto[1] >= 64 &&
+                                        $partesRemoto[1] <= 127
+                                    );
+                                }
+                                ?>
+
+                                <form method="POST" action="instalacoes.php" style="min-width:190px;">
+                                    <input type="hidden" name="csrf_token" value="<?= eInstalacoes($tokenCSRF) ?>">
+                                    <input type="hidden" name="acao" value="guardar_ip_tailscale">
+                                    <input type="hidden" name="instalacao_id" value="<?= (int) $instalacao['id'] ?>">
+                                    <input type="text" name="ip_tailscale" value="<?= eInstalacoes($ipRemoto) ?>" placeholder="Ex.: 100.92.86.116" maxlength="45" style="margin-bottom:7px;">
+                                    <button type="submit" class="btn-update">Guardar IP</button>
+                                </form>
+
+                                <?php if ($ipRemotoValido && $instalacao['estado'] === 'activa'): ?>
+                                    <a href="<?= eInstalacoes('http://' . $ipRemoto . '/Mambo_system_sales_95/client/auth/login.php') ?>"
+                                       target="_blank"
+                                       rel="noopener noreferrer"
+                                       style="display:inline-block;margin-top:8px;background:#167044;color:white;padding:9px 12px;border-radius:6px;text-decoration:none;font-size:12px;font-weight:bold;">
+                                        Aceder ao Back Office
+                                    </a>
+                                <?php elseif ($instalacao['estado'] !== 'activa'): ?>
+                                    <small style="display:block;margin-top:7px;color:#92400e;">Instalacao nao activa</small>
+                                <?php else: ?>
+                                    <small style="display:block;margin-top:7px;color:#718096;">IP ainda nao configurado</small>
+                                <?php endif; ?>
+                            </td>
                             </td>
 
                             <td>
