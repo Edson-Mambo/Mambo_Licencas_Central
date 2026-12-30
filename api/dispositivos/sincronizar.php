@@ -7,6 +7,7 @@ require_once __DIR__ . '/../../services/AutenticacaoApiService.php';
 require_once __DIR__ . '/../../services/ProtecaoReplayService.php';
 require_once __DIR__ . '/../../services/RateLimitService.php';
 require_once __DIR__ . '/../../services/SincronizacaoDispositivosService.php';
+require_once __DIR__ . '/../../services/IdempotenciaApiService.php';
 
 exigirMetodo('POST');
 
@@ -17,6 +18,15 @@ $chaveApi = $dados['chave_api'] ?? null;
 $timestamp = $dados['timestamp'] ?? null;
 $nonce = $dados['nonce'] ?? null;
 $dispositivos = $dados['dispositivos'] ?? null;
+
+$operacaoUuid = $dados['operacao_uuid'] ?? null;
+
+if (
+    !is_string($operacaoUuid) ||
+    !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $operacaoUuid)
+) {
+    respostaJson(false, 'UUID da operação inválido.', [], 400);
+}
 
 if (
     !is_string($codigoInstalacao) ||
@@ -120,6 +130,33 @@ try {
         $nonce
     );
 
+    $idempotencia = new IdempotenciaApiService($pdo);
+
+    $estadoOperacao = $idempotencia->verificarOuReservar(
+        (int) $resultado['instalacao_id'],
+        $operacaoUuid,
+        'api/dispositivos/sincronizar.php',
+        ['dispositivos' => $dispositivos]
+    );
+
+    if ($estadoOperacao['estado'] === 'conflito') {
+        $pdo->rollBack();
+        respostaJson(false, 'Este UUID já foi utilizado com outro conteúdo ou endpoint.', [], 409);
+        return;
+    }
+
+    if ($estadoOperacao['estado'] === 'ocupada') {
+        $pdo->rollBack();
+        respostaJson(false, 'Esta operação encontra-se em processamento.', [], 409);
+        return;
+    }
+
+    if ($estadoOperacao['estado'] === 'concluida') {
+        $pdo->commit();
+        respostaJson(true, 'Dispositivos sincronizados com sucesso.', $estadoOperacao['dados']);
+        return;
+    }
+
     $servico = new SincronizacaoDispositivosService($pdo);
 
     $sincronizacao = $servico->sincronizar(
@@ -127,17 +164,25 @@ try {
         $dispositivos
     );
 
+    $dadosResposta = [
+        'instalacao_id' => (int) $resultado['instalacao_id'],
+        'codigo_instalacao' => $resultado['codigo_instalacao'],
+        'total_recebido' => $sincronizacao['total_recebido'],
+        'sincronizado' => true
+    ];
+
+    $idempotencia->concluir(
+        (int) $resultado['instalacao_id'],
+        $operacaoUuid,
+        $dadosResposta
+    );
+
     $pdo->commit();
 
     respostaJson(
         true,
         'Dispositivos sincronizados com sucesso.',
-        [
-            'instalacao_id' => (int) $resultado['instalacao_id'],
-            'codigo_instalacao' => $resultado['codigo_instalacao'],
-            'total_recebido' => $sincronizacao['total_recebido'],
-            'sincronizado' => true
-        ]
+        $dadosResposta
     );
 
 } catch (InvalidArgumentException $e) {

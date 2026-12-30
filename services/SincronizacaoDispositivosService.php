@@ -145,7 +145,10 @@ class SincronizacaoDispositivosService
             )
             ON DUPLICATE KEY UPDATE
                 nome_dispositivo = VALUES(nome_dispositivo),
-                estado = VALUES(estado),
+                estado = CASE
+                    WHEN estado IN ('bloqueado', 'revogado') THEN estado
+                    ELSE VALUES(estado)
+                END,
                 ultima_conexao = CASE
                     WHEN VALUES(ultima_conexao) IS NULL
                         THEN ultima_conexao
